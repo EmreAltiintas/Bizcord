@@ -1,5 +1,7 @@
 # Vault integration: User Service
 
+> This describes the file storage Vault in `infra/vault` (manual init and unseal). `docker compose up` now uses a Vault dev server seeded by `vault-init`, see `docs/security-and-vault.md`. The two setups conflict on port 8200 and the container name.
+
 Task 02 (week 45), System Integration.
 
 ## What moved to Vault

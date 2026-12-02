@@ -38,30 +38,25 @@ Dockerfile                   Multi-stage build of UserService.Api
 
 ## Run with Docker
 
-The JWT signing key is read from Vault at startup, see `VAULT.md`. Start Vault first
-(`infra/vault`), put the app token in `.env`, then:
+One command starts Vault (dev mode), RabbitMQ, the user service, the API gateway, the saga stubs and the Fluentd sidecar:
 
 ```bash
-cp .env.example .env
-docker compose up -d
+docker compose up -d --build
 ```
 
-- API: http://localhost:5084 (all endpoints except `/health/*` need a JWT, see `SECURITY.md`)
-- RabbitMQ management UI: http://localhost:15672 (guest / guest)
+- API through the gateway: http://localhost:8080 (the service itself has no published port). Tokens come from `POST /faucet`.
+- RabbitMQ management UI: http://localhost:15672 (guest / guest, dev only)
 
-Stop with `docker compose down`.
+Stop with `docker compose down`. Step by step instructions and verify steps are in `docs/README.md` at the repository root.
 
 ## Run the API locally
 
 ```bash
 docker compose up -d rabbitmq
-export VAULT_ADDR=http://localhost:8200
-export VAULT_TOKEN="<app token from infra/vault/.local/app-token.env>"
-dotnet run --project src/UserService.Api --launch-profile http
+Vault__Enabled=false Jwt__SigningKey="any-dev-string-at-least-32-characters-long"   dotnet run --project src/UserService.Api --launch-profile http
 ```
 
-The service refuses to start if it cannot read the signing key from Vault, see `VAULT.md`. In the Development environment Swagger UI is served at `/swagger`. The RabbitMQ connection
-string is read from `ConnectionStrings:RabbitMq` and defaults to `host=localhost`.
+`Vault__Enabled=false` skips Vault and takes the signing key from the environment. This is for local development only. The Docker setup reads the key from Vault. In the Development environment Swagger UI is served at `/swagger`. The RabbitMQ connection string is read from `ConnectionStrings:RabbitMq` and defaults to `host=localhost`.
 
 ## Run the tests
 

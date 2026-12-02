@@ -239,6 +239,36 @@
           "Bearer"
         ]
       }
+    },
+    {
+      "Key": "health-live",
+      "UpstreamPathTemplate": "/health/user-service/live",
+      "UpstreamHttpMethod": [
+        "GET"
+      ],
+      "DownstreamPathTemplate": "/health/live",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ]
+    },
+    {
+      "Key": "health-ready",
+      "UpstreamPathTemplate": "/health/user-service/ready",
+      "UpstreamHttpMethod": [
+        "GET"
+      ],
+      "DownstreamPathTemplate": "/health/ready",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ]
     }
   ]
 }

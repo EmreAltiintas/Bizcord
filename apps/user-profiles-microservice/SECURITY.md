@@ -1,5 +1,7 @@
 # East/West security: User Service
 
+> The run instructions in this file are from before the gateway was moved into the repo. For how to run and verify the current stack, see `docs/security-and-vault.md` and `docs/gateway.md`. The gateway routes are now in `apps/api-gateway/src/Configuration/ocelot.user-service.json`.
+
 Task 01 (week 45), System Integration.
 
 ## Mechanism
