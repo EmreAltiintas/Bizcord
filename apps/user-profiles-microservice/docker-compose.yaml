@@ -1,10 +1,65 @@
-# Local development — spins up RabbitMQ and UserService.Api for the Bizcord User Service.
+# Local development stack for the Bizcord User Service. One command starts everything:
+#   docker compose up --build
+# Vault runs in dev mode (in memory, fixed root token). Everything below is dev only.
 
 # Services log to stdout; Docker stores that in json-file logs and the fluentd sidecar tails them.
 x-logging: &json-file-logging
   driver: json-file
 
 services:
+  # HashiCorp Vault in dev mode. The root token is a dev value and only vault-init uses it.
+  vault:
+    image: hashicorp/vault:1.21.0
+    container_name: bizcord-vault
+    command: server -dev -dev-listen-address=0.0.0.0:8200
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: dev-only-root-token
+    cap_add:
+      - IPC_LOCK
+    ports:
+      - "127.0.0.1:8200:8200"
+    healthcheck:
+      test: ["CMD", "vault", "status", "-address=http://127.0.0.1:8200"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # One-shot job: seeds a random JWT signing key, a read-only policy and an app token.
+  # The app token is written to the vault-shared volume, so no token is stored in this file.
+  vault-init:
+    image: hashicorp/vault:1.21.0
+    container_name: bizcord-vault-init
+    entrypoint: ["sh", "/dev-init.sh"]
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: dev-only-root-token
+    volumes:
+      - ../../infra/vault/dev-init.sh:/dev-init.sh:ro
+      - vault-shared:/vault-shared
+    depends_on:
+      vault:
+        condition: service_healthy
+
+  api-gateway:
+    image: bizcord/api-gateway
+    build:
+      context: ../api-gateway
+    container_name: bizcord-api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN_FILE: /vault-shared/app-token
+    volumes:
+      - vault-shared:/vault-shared:ro
+    logging: *json-file-logging
+    depends_on:
+      fluentd:
+        condition: service_started
+      vault-init:
+        condition: service_completed_successfully
+      user-service:
+        condition: service_started
   rabbitmq:
     image: rabbitmq:3-management-alpine
     container_name: bizcord-rabbitmq
@@ -23,19 +78,21 @@ services:
       context: ../..
       dockerfile: apps/user-profiles-microservice/Dockerfile
     container_name: bizcord-user-service
-    ports:
-      - "5084:8080"
+    # No published port: only the gateway reaches the service, over the compose network.
+    expose:
+      - "8080"
     environment:
       ConnectionStrings__RabbitMq: "host=rabbitmq;username=guest;password=guest"
       VAULT_ADDR: http://vault:8200
-      VAULT_TOKEN: ${VAULT_TOKEN:-}
-    networks:
-      - default
-      - bizcord
+      VAULT_TOKEN_FILE: /vault-shared/app-token
+    volumes:
+      - vault-shared:/vault-shared:ro
     logging: *json-file-logging
     depends_on:
       fluentd:
         condition: service_started
+      vault-init:
+        condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
 
@@ -91,7 +148,4 @@ services:
 
 volumes:
   fluentd-pos:
-
-networks:
-  bizcord:
-    external: true
+  vault-shared:
