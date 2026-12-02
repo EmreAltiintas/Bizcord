@@ -1,0 +1,244 @@
+{
+  "Routes": [
+    {
+      "Key": "users-me-get",
+      "UpstreamPathTemplate": "/users/me",
+      "UpstreamHttpMethod": [
+        "GET"
+      ],
+      "DownstreamPathTemplate": "/api/user-profiles/me",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKeys": [
+          "Bearer"
+        ],
+        "AllowedScopes": [
+          "user-profiles.read"
+        ]
+      },
+      "AddHeadersToRequest": {
+        "X-UserId": "Claims[sub] > value"
+      }
+    },
+    {
+      "Key": "users-me-create",
+      "UpstreamPathTemplate": "/users/me",
+      "UpstreamHttpMethod": [
+        "POST"
+      ],
+      "DownstreamPathTemplate": "/api/user-profiles",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKeys": [
+          "Bearer"
+        ],
+        "AllowedScopes": [
+          "user-profiles.write"
+        ]
+      },
+      "AddHeadersToRequest": {
+        "X-UserId": "Claims[sub] > value"
+      }
+    },
+    {
+      "Key": "users-me-update",
+      "UpstreamPathTemplate": "/users/me",
+      "UpstreamHttpMethod": [
+        "PUT"
+      ],
+      "DownstreamPathTemplate": "/api/user-profiles/{userId}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKeys": [
+          "Bearer"
+        ],
+        "AllowedScopes": [
+          "user-profiles.write"
+        ]
+      },
+      "ChangeDownstreamPathTemplate": {
+        "userId": "Claims[sub] > value"
+      }
+    },
+    {
+      "Key": "users-me-delete",
+      "UpstreamPathTemplate": "/users/me",
+      "UpstreamHttpMethod": [
+        "DELETE"
+      ],
+      "DownstreamPathTemplate": "/api/user-profiles/{userId}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKeys": [
+          "Bearer"
+        ],
+        "AllowedScopes": [
+          "user-profiles.write"
+        ]
+      },
+      "ChangeDownstreamPathTemplate": {
+        "userId": "Claims[sub] > value"
+      }
+    },
+    {
+      "Key": "internal-users-list",
+      "UpstreamPathTemplate": "/internal/users",
+      "UpstreamHttpMethod": [
+        "GET"
+      ],
+      "DownstreamPathTemplate": "/api/user-profiles",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKeys": [
+          "Bearer"
+        ]
+      },
+      "RouteClaimsRequirement": {
+        "role": "internal-service"
+      }
+    },
+    {
+      "Key": "internal-users-get",
+      "UpstreamPathTemplate": "/internal/users/{id}",
+      "UpstreamHttpMethod": [
+        "GET"
+      ],
+      "DownstreamPathTemplate": "/api/user-profiles/{id}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKeys": [
+          "Bearer"
+        ]
+      },
+      "RouteClaimsRequirement": {
+        "role": "internal-service"
+      }
+    },
+    {
+      "Key": "internal-users-ban",
+      "UpstreamPathTemplate": "/internal/users/{id}/ban",
+      "UpstreamHttpMethod": [
+        "POST"
+      ],
+      "DownstreamPathTemplate": "/api/user-profiles/{id}/ban",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKeys": [
+          "Bearer"
+        ]
+      },
+      "RouteClaimsRequirement": {
+        "role": "internal-service"
+      }
+    },
+    {
+      "Key": "internal-users-unban",
+      "UpstreamPathTemplate": "/internal/users/{id}/unban",
+      "UpstreamHttpMethod": [
+        "POST"
+      ],
+      "DownstreamPathTemplate": "/api/user-profiles/{id}/unban",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKeys": [
+          "Bearer"
+        ]
+      },
+      "RouteClaimsRequirement": {
+        "role": "internal-service"
+      }
+    },
+    {
+      "Key": "internal-sagas-get",
+      "UpstreamPathTemplate": "/internal/sagas/{sagaId}",
+      "UpstreamHttpMethod": [
+        "GET"
+      ],
+      "DownstreamPathTemplate": "/api/user-profiles/sagas/{sagaId}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKeys": [
+          "Bearer"
+        ]
+      },
+      "RouteClaimsRequirement": {
+        "role": "internal-service"
+      }
+    },
+    {
+      "Key": "graphql",
+      "UpstreamPathTemplate": "/graphql",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST"
+      ],
+      "DownstreamPathTemplate": "/graphql",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "user-service",
+          "Port": 8080
+        }
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKeys": [
+          "Bearer"
+        ]
+      }
+    }
+  ]
+}
