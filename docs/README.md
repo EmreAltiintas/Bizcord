@@ -1,115 +1,92 @@
-# Bizcord User Service: System Integration, Compulsory Assignment 2
+# Bizcord User Service: Compulsory Assignment 2
 
-This folder documents how the User Service is integrated with the rest of the system (weeks 43 to 47): API gateway, reliability, security and Vault, saga, logging sidecar and GraphQL.
+This folder explains the design of the User Service integration (weeks 43 to 47), how to run it and how to verify it.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    client([Client / curl])
+    client([Client])
     subgraph compose [docker compose network]
-        gw[api-gateway<br/>Ocelot, :8080]
-        us[user-service<br/>ASP.NET Core, REST + GraphQL]
+        gw[api-gateway :8080]
+        us[user-service<br/>REST + GraphQL]
         mq[(RabbitMQ)]
         ch[channel-stub]
         st[streaming-stub]
-        vault[(Vault dev server)]
-        init[vault-init<br/>one-shot]
-        fl[fluentd<br/>logging sidecar]
+        vault[(Vault dev)]
+        init[vault-init]
+        fl[fluentd sidecar]
     end
-    client -->|HTTP :8080, JWT| gw
-    gw -->|HTTP, user-service:8080| us
-    us <-->|Rebus: saga commands and replies| mq
+    client -->|JWT| gw
+    gw --> us
+    us <-->|Rebus saga| mq
     mq <--> ch
     mq <--> st
-    us <-->|EasyNetQ: MessagePostedEvent| mq
-    init -->|seed key, policy, app token| vault
-    gw -.->|read JWT key at startup| vault
-    us -.->|read JWT key at startup| vault
-    fl -.->|tails container logs| gw
+    us <-->|EasyNetQ MessagePostedEvent| mq
+    init -->|seed key, policy, token| vault
+    gw -.->|JWT key at startup| vault
+    us -.->|JWT key at startup| vault
+    fl -.->|tails logs| gw
     fl -.-> us
 ```
 
-Only the gateway (`:8080`), Vault (`127.0.0.1:8200`) and RabbitMQ (`:5672`, `:15672`) are published on the host. The user service has no published port.
+Only the gateway (8080), Vault (127.0.0.1:8200) and RabbitMQ (5672, 15672) are published on the host. The user service has no published port.
 
-## Status per task
+## Tasks
 
-| # | Task | Where | Status |
+| # | Task | Document | Status |
 |---|---|---|---|
-| 1 | Gateway T01, routing | [gateway.md](gateway.md) | Done |
-| 2 | Gateway T02, authorization | [gateway.md](gateway.md) | Done |
-| 3 | Reliability T01, failure points | [reliability.md](reliability.md), [FAILURE_POINTS.md](../apps/user-profiles-microservice/FAILURE_POINTS.md) | Done |
-| 4 | Reliability T02, measures | [reliability.md](reliability.md) | Done. Handler retry and circuit breaker are covered by unit tests only |
-| 5 | Security T01, East/West | [security-and-vault.md](security-and-vault.md) | Done, with limits listed there |
-| 6 | Security T02, Vault | [security-and-vault.md](security-and-vault.md) | Done for the JWT key. Dev mode Vault |
-| 7 | Data management T01, saga design | [saga.md](saga.md), [SAGA-DESIGN.md](../apps/user-profiles-microservice/SAGA-DESIGN.md) | Done |
-| 8 | Data management T02, saga with Rebus | [saga.md](saga.md) | Done. Saga state is in memory |
-| 9 | Maintainability T01, logging sidecar | [logging-sidecar.md](logging-sidecar.md) | Done |
-| 10 | Maintainability T02, GraphQL | [graphql.md](graphql.md) | Done |
+| 1, 2 | Gateway: routing, authorization | [gateway.md](gateway.md) | Done |
+| 3, 4 | Reliability: failure points, measures | [reliability.md](reliability.md) | Done. Circuit breaker and handler retry are only covered by unit tests |
+| 5, 6 | Security: East/West, Vault | [security-and-vault.md](security-and-vault.md) | Done. Vault runs in dev mode |
+| 7, 8 | Saga: design, Rebus | [saga.md](saga.md) | Done. Saga state is in memory |
+| 9 | Logging sidecar | [logging-sidecar.md](logging-sidecar.md) | Done |
+| 10 | GraphQL | [graphql.md](graphql.md) | Done |
 
-Older analysis: [analysis-and-design.md](analysis-and-design.md).
-
-## Prerequisites
-
-- Docker with Compose v2
-- A POSIX shell with `curl` (Git Bash on Windows works)
-- Free host ports: 8080, 8200, 5672, 15672
-- .NET 8 SDK only if you want to run the unit tests
+Earlier analysis: [analysis-and-design.md](analysis-and-design.md).
 
 ## Run
+
+Prerequisites: Docker with Compose v2, `curl` and a POSIX shell (Git Bash works), and free ports 8080, 8200, 5672 and 15672.
 
 ```bash
 cd apps/user-profiles-microservice
 docker compose up -d --build
-docker compose ps
-```
-
-`vault-init` shows as `Exited (0)`. That is expected, it is a one-shot job. Wait about 20 seconds, then:
-
-```bash
+sleep 20
 curl -s localhost:8080/health/user-service/ready
 ```
 
-Expected: `Healthy`.
+Expected: `Healthy`. `vault-init` shows as `Exited (0)` in `docker compose ps`. That is correct, it is a one-shot job.
 
-Stop with `docker compose down`. Add `-v` to also delete the Vault key volume and the log position file.
+Stop with `docker compose down`.
 
 ## Dev-only values
 
-Nothing in this repository is a real secret.
+No real secret is in the repository.
 
 | Value | Where | Note |
 |---|---|---|
 | `dev-only-root-token` | `docker-compose.yaml` | Root token of the Vault dev server. Only `vault-init` uses it |
 | `guest` / `guest` | `docker-compose.yaml` | RabbitMQ default login |
-| JWT signing key | Not in the repo | Generated randomly by `vault-init` on every fresh start and stored in Vault |
-| Vault app token | Not in the repo | Created by `vault-init`, written to a shared Docker volume |
+| JWT signing key | not in the repo | Generated by `vault-init` and stored in Vault |
+| Vault app token | not in the repo | Written by `vault-init` to a shared Docker volume |
 
-Vault runs in dev mode: data is in memory, there is no TLS, and it starts unsealed. Restarting the `vault` container loses the key. See the limits in [security-and-vault.md](security-and-vault.md#limits-1).
+## Token helper
 
-## Helper used in the verify steps
-
-Every verify section uses this shell function to get a token from the gateway's faucet. The faucet signs any claims you ask for. It is a teaching tool and not an identity provider.
+The verify steps use this function. It asks the gateway faucet for a token with the claims you give. The faucet signs any claims, so it is for testing only.
 
 ```bash
 tok() { curl -s -X POST localhost:8080/faucet -H "Content-Type: application/json" \
   -d "{\"claims\":$1}" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p'; }
 ```
 
-## Run the unit tests
+## Unit tests
 
 ```bash
 cd apps/user-profiles-microservice
+docker compose up -d rabbitmq
+docker compose stop user-service
 dotnet test UserService.sln
 ```
 
-`MessagePostedIntegrationTests` needs RabbitMQ on `localhost:5672` and no other `user-service` consuming the same queue. Run `docker compose up -d rabbitmq` and `docker compose stop user-service` first, otherwise that one test fails (the running service takes the message). With that, all tests pass: 156 in total.
-
-## Index
-
-- [gateway.md](gateway.md): routing and authorization in the gateway
-- [reliability.md](reliability.md): failure points and measures
-- [security-and-vault.md](security-and-vault.md): East/West security and Vault
-- [saga.md](saga.md): ban saga on Rebus
-- [logging-sidecar.md](logging-sidecar.md): Fluentd sidecar
-- [graphql.md](graphql.md): GraphQL presentation layer
+`MessagePostedIntegrationTests` needs RabbitMQ. It fails if the `user-service` container is running, because the container takes the message. With this setup all 156 tests pass.

@@ -1,22 +1,20 @@
 # GraphQL presentation layer (week 47)
 
-Task: T02 GraphQL presentation layer.
+Task 02: add a GraphQL presentation layer.
 
 ## Design decisions
 
-| Decision | Why | Alternatives considered |
+| Decision | Why | Alternatives |
 |---|---|---|
-| GraphQL is a presentation layer in `UserService.Api`, next to the REST controllers | Both call the same application service `IUserProfileService`. No business logic is in the GraphQL types, so the layers are decoupled | A separate GraphQL service: more moving parts for one service |
-| HotChocolate 16 with `MapGraphQL()` at `/graphql` | .NET library with ASP.NET Core authorization integration | GraphQL.NET, Strawberry Shake (client side) |
-| Same authorization policies as REST (`AuthorizationPolicies`) on every field | One security model, so GraphQL cannot be used to bypass REST rules | A separate model |
-| Queries need role `internal-service`. Mutations need scope `user-profiles.write` | Matches REST: reading other users is internal only | Public reads |
-| The profile id comes from the token `sub`, as in REST. `updateUserProfile` rejects an id that differs from `sub` | A user can only change their own profile | Id from input |
-| Errors use `GraphQLException` with a code: `NOT_FOUND`, `CONFLICT`, `BAD_REQUEST`, `FORBIDDEN` | Clients get a code and not a stack trace | HTTP status codes only |
+| GraphQL is a presentation layer in `UserService.Api`, next to the REST controllers | Both call `IUserProfileService`. The GraphQL types hold no business logic | A separate GraphQL service |
+| HotChocolate 16, endpoint `/graphql` | .NET library with ASP.NET Core authorization | GraphQL.NET |
+| Same authorization policies as REST on every field | GraphQL cannot be used to bypass REST rules | A separate model |
+| Queries need role `internal-service`. Mutations need scope `user-profiles.write` | Same as REST: reading other users is internal only | Public reads |
+| The profile id comes from the token `sub`. `updateUserProfile` rejects another id | A user can only change their own profile | Id from the input |
+| Errors are `GraphQLException` with a code: `NOT_FOUND`, `CONFLICT`, `BAD_REQUEST`, `FORBIDDEN` | Clients get a code, not a stack trace | HTTP status only |
 | Routed through the gateway at `/graphql` | One entry point | Publishing the service port |
 
-Code: `apps/user-profiles-microservice/src/UserService.Api/GraphQL/` (`UserProfileQueries.cs`, `UserProfileMutations.cs`, inputs, `GraphQLServiceCollectionExtensions.cs`).
-
-Schema:
+Code: `apps/user-profiles-microservice/src/UserService.Api/GraphQL/`.
 
 ```graphql
 type Query {
@@ -31,17 +29,17 @@ type Mutation {
 
 ## Limits
 
-- No subscriptions, no paging, no filtering, no DataLoader. The store is in memory.
-- Only the profile endpoints are exposed. Ban, unban and saga status are REST only.
-- The gateway only checks that the token is valid for `/graphql`. The service applies the role and scope rules per field.
+- No subscriptions, paging, filtering or DataLoader.
+- Only profiles are exposed. Ban, unban and saga status are REST only.
+- The gateway only checks that the token is valid. The service checks role and scope per field.
 
-## How to run
+## Run
 
-Part of the stack, see [README.md](README.md#run). Endpoint through the gateway: `POST http://localhost:8080/graphql`.
+GraphQL is part of the stack, see [README.md](README.md#run). Endpoint: `POST http://localhost:8080/graphql`.
 
-## How to verify
+## Verify
 
-Prepare tokens ([helper](README.md#helper-used-in-the-verify-steps)):
+Define `tok` from the [README](README.md#token-helper), then:
 
 ```bash
 U=bbbbbbbb-0000-0000-0000-000000000001
@@ -52,12 +50,10 @@ gql() { curl -s -X POST localhost:8080/graphql -H "Authorization: Bearer $1" -H 
 
 | Step | Command | Expected |
 |---|---|---|
-| Create a profile (mutation) | `gql $TU '{"query":"mutation { createUserProfile(input:{displayName:\"Gql User\"}) { id displayName } }"}'` | `{"data":{"createUserProfile":{"id":"bbbbbbbb-...","displayName":"Gql User"}}}` |
-| Same mutation again | the command above | `"errors":[{"message":"A profile for this user already exists.",..."code":"CONFLICT"}]` |
-| List profiles (query) | `gql $TM '{"query":"{ userProfiles { id displayName presenceStatus } }"}'` | `{"data":{"userProfiles":[{"id":"bbbbbbbb-...","displayName":"Gql User",...}]}}` |
+| Create a profile | `gql $TU '{"query":"mutation { createUserProfile(input:{displayName:\"Gql User\"}) { id displayName } }"}'` | `{"data":{"createUserProfile":{"id":"bbbbbbbb-...","displayName":"Gql User"}}}` |
+| Create again | same command | an error with code `CONFLICT` |
+| List profiles | `gql $TM '{"query":"{ userProfiles { id displayName presenceStatus } }"}'` | `{"data":{"userProfiles":[{"id":"bbbbbbbb-...",...}]}}` |
 | Get one profile | `gql $TM "{\"query\":\"{ userProfile(id:\\\"$U\\\") { id displayName } }\"}"` | the profile |
 | Update own profile | `gql $TU "{\"query\":\"mutation { updateUserProfile(id:\\\"$U\\\", input:{displayName:\\\"Renamed\\\", avatarUrl:null, presenceStatus:\\\"Online\\\"}) { displayName presenceStatus } }\"}"` | `{"data":{"updateUserProfile":{"displayName":"Renamed","presenceStatus":"Online"}}}` |
-| Query with a user token (no role) | `gql $TU '{"query":"{ userProfiles { id } }"}'` | An authorization error (`AUTH_NOT_AUTHORIZED`), no data |
+| Query with a user token | `gql $TU '{"query":"{ userProfiles { id } }"}'` | error `AUTH_NOT_AUTHORIZED`, no data |
 | No token | `curl -s -o /dev/null -w "%{http_code}\n" -X POST localhost:8080/graphql -H "Content-Type: application/json" -d '{"query":"{ userProfiles { id } }"}'` | `401` from the gateway |
-
-`presenceStatus` after creation is `Offline`. The update example sets `Online`.
