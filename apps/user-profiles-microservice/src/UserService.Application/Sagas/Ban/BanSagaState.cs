@@ -1,7 +1,7 @@
 namespace UserService.Application.Sagas.Ban;
 
 /// <summary>
-/// Progress of one ban saga. The orchestrator is the only writer.
+/// Progress of one ban saga. Written by <see cref="BanSaga"/> and the restore handler, read by the controller.
 /// </summary>
 /// <remarks>
 /// A step is "decided" when it either succeeded or was given up. The saga is completed when
@@ -50,4 +50,7 @@ public sealed class BanSagaState
 
     /// <summary>True while the saga has neither completed nor failed.</summary>
     public bool IsInProgress => !IsCompleted && !IsFailed;
+
+    /// <summary>Returns a copy, so the read model does not share an instance with the saga data.</summary>
+    public BanSagaState Snapshot() => (BanSagaState)MemberwiseClone();
 }

@@ -1,27 +1,27 @@
-using Microsoft.AspNetCore.Authorization;
+﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Rebus.Bus;
 using UserService.Api.Contracts;
 using UserService.Application.Sagas.Ban;
 using UserService.Messages.Bans;
-using UserService.Messaging;
 
 namespace UserService.Api.Controllers;
 
 /// <summary>
-/// Starts and inspects the ban saga. The endpoints only publish commands; the saga itself
-/// runs in <see cref="BanSagaOrchestrator"/>.
+/// Starts and inspects the ban saga. The endpoints only send commands to the service's own
+/// queue; the saga itself runs in <see cref="BanSaga"/>.
 /// </summary>
 [ApiController]
 [Route("api/user-profiles")]
 [Authorize(Policy = AuthorizationPolicies.InternalService)]
 public sealed class UserProfileBansController : ControllerBase
 {
-    private readonly IMessageClient _messageClient;
+    private readonly IBus _bus;
     private readonly ISagaStateRepository _sagaStates;
 
-    public UserProfileBansController(IMessageClient messageClient, ISagaStateRepository sagaStates)
+    public UserProfileBansController(IBus bus, ISagaStateRepository sagaStates)
     {
-        _messageClient = messageClient;
+        _bus = bus;
         _sagaStates = sagaStates;
     }
 
@@ -38,7 +38,7 @@ public sealed class UserProfileBansController : ControllerBase
 
         var command = new BanUserCommand { UserId = id, ModeratorId = moderatorId, Reason = request.Reason };
 
-        await _messageClient.PublishAsync(command, cancellationToken);
+        await _bus.SendLocal(command);
 
         return AcceptedAtAction(nameof(GetSaga), new { sagaId = command.SagaId }, new { sagaId = command.SagaId });
     }
@@ -63,7 +63,7 @@ public sealed class UserProfileBansController : ControllerBase
 
         var command = new UnbanUserCommand { UserId = id, ModeratorId = moderatorId };
 
-        await _messageClient.PublishAsync(command, cancellationToken);
+        await _bus.SendLocal(command);
 
         return Accepted(new { sagaId = command.SagaId });
     }

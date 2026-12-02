@@ -1,5 +1,7 @@
 # Reliability measures: User Service
 
+> The manual simulation commands below use the old port 5084. The service is now reached through the gateway, see `docs/reliability.md` for current verify steps.
+
 Task 02, System Integration. Findings and IDs refer to `FAILURE_POINTS.md`.
 
 The service has no HTTP calls, so all measures target the RabbitMQ integration. Polly.Core 8.5.2 is used directly (no `HttpClient` to attach a handler to). All values are bound from the `Resilience` section in `src/UserService.Api/appsettings.json` to `ResilienceOptions`.

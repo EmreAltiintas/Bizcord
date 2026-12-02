@@ -14,8 +14,17 @@ public static class VaultConfigurationExtensions
 
         var address = configuration["VAULT_ADDR"]
             ?? throw new InvalidOperationException("VAULT_ADDR is required to read secrets from Vault.");
-        var token = configuration["VAULT_TOKEN"]
-            ?? throw new InvalidOperationException("VAULT_TOKEN is required to read secrets from Vault.");
+        var token = configuration["VAULT_TOKEN"];
+        var tokenFile = configuration["VAULT_TOKEN_FILE"];
+        if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(tokenFile))
+        {
+            token = File.ReadAllText(tokenFile).Trim();
+        }
+
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            throw new InvalidOperationException("VAULT_TOKEN or VAULT_TOKEN_FILE is required to read secrets from Vault.");
+        }
 
         using var http = new HttpClient
         {

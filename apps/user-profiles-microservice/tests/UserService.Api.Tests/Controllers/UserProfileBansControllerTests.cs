@@ -1,13 +1,15 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Rebus.Bus;
+using Rebus.TestHelpers.Events;
+using Rebus.TestHelpers;
 using UserService.Api.Tests.Security;
 using UserService.Application.Sagas.Ban;
 using UserService.Messages.Bans;
-using UserService.Messaging;
 
 namespace UserService.Api.Tests.Controllers;
 
@@ -15,15 +17,15 @@ public class UserProfileBansControllerTests : IClassFixture<UserProfileBansContr
 {
     public sealed class BanFactory : ApiFactory
     {
-        public FakeMessageClient Client { get; } = new();
+        public FakeBus Bus { get; } = new();
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             base.ConfigureWebHost(builder);
             builder.ConfigureServices(services =>
             {
-                services.RemoveAll<IMessageClient>();
-                services.AddSingleton<IMessageClient>(Client);
+                services.RemoveAll<IBus>();
+                services.AddSingleton<IBus>(Bus);
             });
         }
     }
@@ -37,6 +39,9 @@ public class UserProfileBansControllerTests : IClassFixture<UserProfileBansContr
         _factory = factory;
         _http = factory.CreateClient();
     }
+
+    private IEnumerable<T> SentToSelf<T>() =>
+        _factory.Bus.Events.OfType<MessageSentToSelf>().Select(e => e.CommandMessage).OfType<T>();
 
     private HttpRequestMessage Request(HttpMethod method, string url, string? role = "internal-service", object? body = null)
     {
@@ -63,7 +68,7 @@ public class UserProfileBansControllerTests : IClassFixture<UserProfileBansContr
         var response = await _http.SendAsync(Request(HttpMethod.Post, $"/api/user-profiles/{userId}/ban", body: new { reason = "spam" }));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        var command = _factory.Client.Published.OfType<BanUserCommand>().Single(c => c.UserId == userId);
+        var command = SentToSelf<BanUserCommand>().Single(c => c.UserId == userId);
         Assert.Equal(_moderatorId, command.ModeratorId);
         Assert.Equal("spam", command.Reason);
         var body = await response.Content.ReadFromJsonAsync<Dictionary<string, Guid>>();
@@ -103,7 +108,7 @@ public class UserProfileBansControllerTests : IClassFixture<UserProfileBansContr
         var response = await _http.SendAsync(Request(HttpMethod.Post, $"/api/user-profiles/{userId}/unban"));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        var command = _factory.Client.Published.OfType<UnbanUserCommand>().Single(c => c.UserId == userId);
+        var command = SentToSelf<UnbanUserCommand>().Single(c => c.UserId == userId);
         Assert.Equal(_moderatorId, command.ModeratorId);
     }
 
@@ -122,7 +127,7 @@ public class UserProfileBansControllerTests : IClassFixture<UserProfileBansContr
         var response = await _http.SendAsync(Request(HttpMethod.Post, $"/api/user-profiles/{userId}/unban"));
 
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-        Assert.DoesNotContain(_factory.Client.Published.OfType<UnbanUserCommand>(), c => c.UserId == userId);
+        Assert.DoesNotContain(SentToSelf<UnbanUserCommand>(), c => c.UserId == userId);
     }
 
     [Fact]

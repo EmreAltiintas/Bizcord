@@ -1,6 +1,6 @@
 # Saga: en bruger bliver bannet
 
-Task 02, Implement the Saga pattern. Sagaen bruger vores egen `IMessageClient`, uden saga-framework.
+Task 02, Implement the Saga pattern. Sagaen er implementeret med Rebus (`Saga<BanSagaData>`) over RabbitMQ.
 
 ## 1. Scenarie
 
@@ -16,7 +16,7 @@ Det er en saga, fordi de tre services er separate processer, som kun taler samme
 
 ## 2. Diagrammer
 
-"Orkestrator" er klassen `BanSagaOrchestrator` i User Service.
+"Orkestrator" er Rebus-sagaen `BanSaga` i User Service. Kommandoer til Channel og Streaming sendes med `Send` til køerne `channel-stub` og `streaming-stub`. Stubbene svarer med `Reply`. Hændelser som `UserBannedEvent` udsendes med `Publish`. Retry med backoff sker med `Defer` (Rebus deferred messages).
 
 **Happy path**
 
@@ -121,12 +121,12 @@ Kompensation sker bevidst kun ved unban, fordi banen er en sikkerhedsbeslutning.
 
 **(b) Hvad der var sværere med koreografi.** Rækkefølgen og retry-reglerne ville ligge spredt i tre services, som forskellige hold ejer. Ingen enkelt service ved, om hele sagaen er færdig. Og et nyt trin kræver, at man ændrer en anden services kode. Prisen ved orkestrering er, at User Service kender de andre services kommandoer.
 
-**(c) Hvor state ligger.** I User Service, fordi orkestratoren kører der og skal vide, hvilke trin der allerede er gjort. Vi har ingen database, så den er gemt i hukommelsen (`InMemorySagaStateRepository`).
+**(c) Hvor state ligger.** I User Service, fordi sagaen kører der og skal vide, hvilke trin der allerede er gjort. Rebus gemmer `BanSagaData` i hukommelsen (`StoreInMemory`), og det samme gælder udskudte beskeder (retry). Vi har ingen database, så begge dele går tabt ved genstart. `InMemorySagaStateRepository` er en læsemodel, som `GET sagas/{sagaId}` og unban-kontrollen bruger. Sagaen skriver en kopi dertil efter hvert trin.
 
 **Ugens fokuspunkter**
 
 - **Konsistens:** Der er ingen fælles transaktion. Systemet bliver konsistent til sidst, og undervejs er brugeren kun delvist bandlyst.
-- **Kobling:** Services deler kun kontraktprojektet `UserService.Messages`. Efter vores forståelse af EasyNetQ navngives exchange og kø efter beskedens typenavn og assembly. Det er tjekket i RabbitMQ: exchange hedder `UserService.Messages.Bans.BanUserCommand, UserService.Messages`. Flyttes kontrakterne, mister modtagerne beskederne.
+- **Kobling:** Services deler kun kontraktprojektet `UserService.Messages`. Rebus finder beskedtypen ud fra typenavnet i beskeden, så modtageren skal have samme klasse i samme namespace og assembly. Flyttes kontrakterne, kan modtagerne ikke læse beskederne. Afsenderen kender modtagerens kønavn (`SagaQueues`), men ikke dens kode.
 - **Kan det reverseres?** Se kolonnen i afsnit 3.
 - **Hvordan fejler det?** Se afsnit 2 og 5.
 
