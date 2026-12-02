@@ -9,5 +9,6 @@ public class ApiFactory : WebApplicationFactory<Program>
     {
         builder.UseSetting("Vault:Enabled", "false");
         builder.UseSetting("Jwt:SigningKey", TestTokens.SigningKey);
+        builder.UseSetting("Rebus:Transport", "InMemory");
     }
 }

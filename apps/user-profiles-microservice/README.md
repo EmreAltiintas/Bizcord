@@ -7,7 +7,7 @@ backend built as microservices for a university project. See
 It communicates in two ways:
 
 - a REST API (synchronous), and
-- asynchronous messaging over RabbitMQ using EasyNetQ (publish/subscribe).
+- asynchronous messaging over RabbitMQ using EasyNetQ (publish/subscribe), and the ban saga on Rebus.
 
 ## Features
 

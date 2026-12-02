@@ -18,7 +18,6 @@ public static class ApplicationServiceCollectionExtensions
         services.AddRetryingHandler<MessagePostedEvent, MessagePostedHandler>();
 
         services.AddSingleton<ISagaStateRepository, InMemorySagaStateRepository>();
-        services.AddSingleton<BanSagaOrchestrator>();
 
         return services;
     }

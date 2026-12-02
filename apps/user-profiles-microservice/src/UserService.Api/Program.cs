@@ -4,9 +4,15 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
 using UserService.Api;
 using UserService.Api.GraphQL;
-using UserService.Api.Sagas;
 using UserService.Api.Vault;
+using Rebus.Config;
+using Rebus.Persistence.InMem;
+using Rebus.Retry.Simple;
+using Rebus.Routing.TypeBased;
+using Rebus.ServiceProvider;
 using UserService.Application;
+using UserService.Application.Sagas.Ban;
+using UserService.Messages.Bans;
 using UserService.Messaging;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -56,7 +62,23 @@ builder.Services.Configure<ResilienceOptions>(
 builder.Services.AddSingleton<MessageSubscriptionService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MessageSubscriptionService>());
 
-builder.Services.AddHostedService<BanSagaSubscriptionService>();
+// The ban saga runs on Rebus. Commands are routed to the stand-in Channel and Streaming services
+// by queue name. Saga data and deferred messages (retry backoff) are kept in memory.
+builder.Services.AddRebusMessaging(
+    SagaQueues.UserService,
+    builder.Configuration.GetConnectionString("RabbitMq") ?? "host=localhost",
+    inMemory: builder.Configuration["Rebus:Transport"] == RebusServiceCollectionExtensions.InMemoryTransport,
+    configure: rebus => rebus
+        .Routing(r => r.TypeBased()
+            .Map<RemoveUserFromChannelsCommand>(SagaQueues.ChannelService)
+            .Map<RestoreChannelMembershipCommand>(SagaQueues.ChannelService)
+            .Map<TerminateUserStreamsCommand>(SagaQueues.StreamingService))
+        .Sagas(s => s.StoreInMemory())
+        .Timeouts(t => t.StoreInMemory())
+        .Options(o => o.RetryStrategy(maxDeliveryAttempts: 3)));
+builder.Services.AddRebusHandler<BanSaga>();
+builder.Services.AddRebusHandler<UnbanUserHandler>();
+builder.Services.AddRebusHandler<RestoreResultHandler>();
 
 builder.Services.AddHealthChecks()
     .AddCheck<MessagingHealthCheck>("messaging", tags: new[] { "ready" });
