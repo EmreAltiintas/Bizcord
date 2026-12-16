@@ -1,0 +1,58 @@
+# Prerequisite (not stored in Git): a Secret named user-service-jwt with key "signing-key":
+#   kubectl -n default create secret generic user-service-jwt --from-literal=signing-key=<random 32+ chars>
+# RabbitMQ credentials come from the Secret created by the RabbitMQ Cluster Operator.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: user-service
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: user-service
+  template:
+    metadata:
+      labels:
+        app: user-service
+    spec:
+      containers:
+      - name: user-service
+        image: bizcord/user-service:lab1
+        imagePullPolicy: Never
+        ports:
+        - name: http
+          containerPort: 8080
+        env:
+        - name: ASPNETCORE_URLS
+          value: "http://+:8080"
+        # Vault is not deployed in this cluster, so the signing key comes from a Secret instead.
+        - name: Vault__Enabled
+          value: "false"
+        - name: Jwt__SigningKey
+          valueFrom:
+            secretKeyRef:
+              name: user-service-jwt
+              key: signing-key
+        # The app reads one key: ConnectionStrings:RabbitMq (an EasyNetQ connection string).
+        # $(VAR) expands the two variables above it, so no credential is written in this file.
+        - name: RABBIT_USER
+          valueFrom:
+            secretKeyRef:
+              name: rabbitmq-default-user
+              key: username
+        - name: RABBIT_PASS
+          valueFrom:
+            secretKeyRef:
+              name: rabbitmq-default-user
+              key: password
+        - name: ConnectionStrings__RabbitMq
+          value: "host=rabbitmq;port=5672;virtualHost=/;username=$(RABBIT_USER);password=$(RABBIT_PASS)"
+        livenessProbe:
+          httpGet:
+            path: /health/live
+            port: http
+        readinessProbe:
+          httpGet:
+            path: /health/ready
+            port: http
