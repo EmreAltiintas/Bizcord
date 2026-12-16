@@ -76,6 +76,8 @@ builder.Services.AddRebusMessaging(
         .Sagas(s => s.StoreInMemory())
         .Timeouts(t => t.StoreInMemory())
         .Options(o => o.RetryStrategy(maxDeliveryAttempts: 3)));
+builder.Services.AddSingleton(
+    builder.Configuration.GetSection(BanSagaOptions.SectionName).Get<BanSagaOptions>() ?? new BanSagaOptions());
 builder.Services.AddRebusHandler<BanSaga>();
 builder.Services.AddRebusHandler<UnbanUserHandler>();
 builder.Services.AddRebusHandler<RestoreResultHandler>();

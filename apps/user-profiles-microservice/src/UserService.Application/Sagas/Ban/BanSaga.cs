@@ -17,8 +17,11 @@ namespace UserService.Application.Sagas.Ban;
 /// up to three times with backoff, using Rebus deferred messages. If a step gives up,
 /// <see cref="BanSagaState.NeedsOperator"/> is set and the saga moves on. Compensation (restoring
 /// channel memberships) is started by a moderator unban, see <see cref="UnbanUserHandler"/>.
+/// Each step command also defers a <see cref="StepTimeout"/> to the saga itself. If the step is still
+/// undecided when it arrives, the attempt counts as failed, so a service that never answers cannot keep
+/// the saga in progress forever.
 /// Delivery is at-least-once, so a message for a step that is already decided is ignored, and so is
-/// a failure event for an old attempt. After every change the state is copied to
+/// a failure event or timeout for an old attempt. After every change the state is copied to
 /// <see cref="ISagaStateRepository"/>, which serves the status endpoint and the unban guard.
 /// </remarks>
 public sealed class BanSaga : Saga<BanSagaData>,
@@ -26,7 +29,8 @@ public sealed class BanSaga : Saga<BanSagaData>,
     IHandleMessages<UserRemovedFromChannelsEvent>,
     IHandleMessages<ChannelRemovalFailedEvent>,
     IHandleMessages<UserStreamsTerminatedEvent>,
-    IHandleMessages<StreamTerminationFailedEvent>
+    IHandleMessages<StreamTerminationFailedEvent>,
+    IHandleMessages<StepTimeout>
 {
     public const int MaxStepAttempts = 3;
     private static readonly TimeSpan BackoffBaseDelay = TimeSpan.FromSeconds(1);
@@ -35,12 +39,14 @@ public sealed class BanSaga : Saga<BanSagaData>,
     private readonly ISagaStateRepository _states;
     private readonly IBus _bus;
     private readonly ILogger<BanSaga> _logger;
+    private readonly TimeSpan _stepTimeout;
 
     public BanSaga(
         IUserProfileRepository profiles,
         ISagaStateRepository states,
         IBus bus,
-        ILogger<BanSaga> logger)
+        ILogger<BanSaga> logger,
+        BanSagaOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(profiles);
         ArgumentNullException.ThrowIfNull(states);
@@ -51,6 +57,7 @@ public sealed class BanSaga : Saga<BanSagaData>,
         _states = states;
         _bus = bus;
         _logger = logger;
+        _stepTimeout = (options ?? new BanSagaOptions()).StepTimeout;
     }
 
     protected override void CorrelateMessages(ICorrelationConfig<BanSagaData> config)
@@ -60,6 +67,7 @@ public sealed class BanSaga : Saga<BanSagaData>,
         config.Correlate<ChannelRemovalFailedEvent>(m => m.SagaId, d => d.SagaId);
         config.Correlate<UserStreamsTerminatedEvent>(m => m.SagaId, d => d.SagaId);
         config.Correlate<StreamTerminationFailedEvent>(m => m.SagaId, d => d.SagaId);
+        config.Correlate<StepTimeout>(m => m.SagaId, d => d.SagaId);
     }
 
     public async Task Handle(BanUserCommand message)
@@ -115,12 +123,7 @@ public sealed class BanSaga : Saga<BanSagaData>,
         await Save();
 
         await _bus.Publish(new UserBannedEvent { SagaId = state.SagaId, UserId = state.UserId });
-        await _bus.Send(new RemoveUserFromChannelsCommand
-        {
-            SagaId = state.SagaId,
-            UserId = state.UserId,
-            Attempt = state.ChannelAttempts
-        });
+        await SendChannelCommand(TimeSpan.Zero);
     }
 
     public async Task Handle(UserRemovedFromChannelsEvent message)
@@ -144,31 +147,7 @@ public sealed class BanSaga : Saga<BanSagaData>,
             return;
         }
 
-        if (state.ChannelAttempts < MaxStepAttempts)
-        {
-            var wait = BackoffFor(state.ChannelAttempts);
-            _logger.LogWarning(
-                "Channel removal failed for saga {SagaId} (attempt {Attempt} of {Max}, reason: {Reason}). Retrying in {Delay}",
-                state.SagaId, state.ChannelAttempts, MaxStepAttempts, message.Reason, wait);
-
-            state.ChannelAttempts++;
-            await Save();
-            await _bus.Defer(wait, new RemoveUserFromChannelsCommand
-            {
-                SagaId = state.SagaId,
-                UserId = state.UserId,
-                Attempt = state.ChannelAttempts
-            });
-            return;
-        }
-
-        _logger.LogError(
-            "Giving up on channel removal for saga {SagaId} after {Attempts} attempts (reason: {Reason}). Operator action needed",
-            state.SagaId, state.ChannelAttempts, message.Reason);
-
-        state.ChannelsGaveUp = true;
-        state.NeedsOperator = true;
-        await StartStreamStep();
+        await ChannelAttemptFailed(message.Reason);
     }
 
     public async Task Handle(UserStreamsTerminatedEvent message)
@@ -192,32 +171,149 @@ public sealed class BanSaga : Saga<BanSagaData>,
             return;
         }
 
+        await StreamAttemptFailed(message.Reason);
+    }
+
+    public async Task Handle(StepTimeout message)
+    {
+        var state = Data.State;
+        if (state.IsCompleted || state.IsFailed)
+        {
+            return;
+        }
+
+        var reason = $"No answer within {_stepTimeout}";
+        if (message.Step == BanSagaStep.Channels)
+        {
+            if (ChannelStepDecided(state)
+                || IsStaleAttempt(message.Attempt, state.ChannelAttempts, nameof(StepTimeout)))
+            {
+                return;
+            }
+
+            await ChannelAttemptFailed(reason);
+        }
+        else
+        {
+            if (StreamStepDecided(state)
+                || IsStaleAttempt(message.Attempt, state.StreamAttempts, nameof(StepTimeout)))
+            {
+                return;
+            }
+
+            await StreamAttemptFailed(reason);
+        }
+    }
+
+    /// <summary>Retries the channel step with backoff, or gives up after the last attempt and moves on to streams.</summary>
+    private async Task ChannelAttemptFailed(string reason)
+    {
+        var state = Data.State;
+        if (state.ChannelAttempts < MaxStepAttempts)
+        {
+            var wait = BackoffFor(state.ChannelAttempts);
+            _logger.LogWarning(
+                "Channel removal failed for saga {SagaId} (attempt {Attempt} of {Max}, reason: {Reason}). Retrying in {Delay}",
+                state.SagaId, state.ChannelAttempts, MaxStepAttempts, reason, wait);
+
+            state.ChannelAttempts++;
+            await Save();
+            await SendChannelCommand(wait);
+            return;
+        }
+
+        _logger.LogError(
+            "Giving up on channel removal for saga {SagaId} after {Attempts} attempts (reason: {Reason}). Operator action needed",
+            state.SagaId, state.ChannelAttempts, reason);
+
+        state.ChannelsGaveUp = true;
+        state.NeedsOperator = true;
+        await StartStreamStep();
+    }
+
+    /// <summary>Retries the stream step with backoff, or gives up after the last attempt and completes the saga.</summary>
+    private async Task StreamAttemptFailed(string reason)
+    {
+        var state = Data.State;
         if (state.StreamAttempts < MaxStepAttempts)
         {
             var wait = BackoffFor(state.StreamAttempts);
             _logger.LogWarning(
                 "Stream termination failed for saga {SagaId} (attempt {Attempt} of {Max}, reason: {Reason}). Retrying in {Delay}",
-                state.SagaId, state.StreamAttempts, MaxStepAttempts, message.Reason, wait);
+                state.SagaId, state.StreamAttempts, MaxStepAttempts, reason, wait);
 
             state.StreamAttempts++;
             await Save();
-            await _bus.Defer(wait, new TerminateUserStreamsCommand
-            {
-                SagaId = state.SagaId,
-                UserId = state.UserId,
-                Attempt = state.StreamAttempts
-            });
+            await SendStreamCommand(wait);
             return;
         }
 
         _logger.LogError(
             "Giving up on stream termination for saga {SagaId} after {Attempts} attempts (reason: {Reason}). The ban stands but calls may still be running. Operator action needed",
-            state.SagaId, state.StreamAttempts, message.Reason);
+            state.SagaId, state.StreamAttempts, reason);
 
         state.StreamsGaveUp = true;
         state.NeedsOperator = true;
         await Complete();
     }
+
+    /// <summary>
+    /// Sends the channel command for the current attempt, now or after <paramref name="delay"/>, and defers
+    /// its timeout. The timer starts when the command is sent, so the timeout waits for the delay plus the step timeout.
+    /// </summary>
+    private async Task SendChannelCommand(TimeSpan delay)
+    {
+        var state = Data.State;
+        var command = new RemoveUserFromChannelsCommand
+        {
+            SagaId = state.SagaId,
+            UserId = state.UserId,
+            Attempt = state.ChannelAttempts
+        };
+
+        if (delay == TimeSpan.Zero)
+        {
+            await _bus.Send(command);
+        }
+        else
+        {
+            await _bus.Defer(delay, command);
+        }
+
+        await ScheduleTimeout(BanSagaStep.Channels, state.ChannelAttempts, delay);
+    }
+
+    /// <summary>Same as <see cref="SendChannelCommand"/>, for the stream step.</summary>
+    private async Task SendStreamCommand(TimeSpan delay)
+    {
+        var state = Data.State;
+        var command = new TerminateUserStreamsCommand
+        {
+            SagaId = state.SagaId,
+            UserId = state.UserId,
+            Attempt = state.StreamAttempts
+        };
+
+        if (delay == TimeSpan.Zero)
+        {
+            await _bus.Send(command);
+        }
+        else
+        {
+            await _bus.Defer(delay, command);
+        }
+
+        await ScheduleTimeout(BanSagaStep.Streams, state.StreamAttempts, delay);
+    }
+
+    /// <summary>DeferLocal sends the timeout back to this service's own queue, where it is correlated to the saga.</summary>
+    private Task ScheduleTimeout(BanSagaStep step, int attempt, TimeSpan sendDelay) =>
+        _bus.DeferLocal(sendDelay + _stepTimeout, new StepTimeout
+        {
+            SagaId = Data.SagaId,
+            Step = step,
+            Attempt = attempt
+        });
 
     private static bool ChannelStepDecided(BanSagaState state) => state.ChannelsRemoved || state.ChannelsGaveUp;
 
@@ -233,12 +329,7 @@ public sealed class BanSaga : Saga<BanSagaData>,
         var state = Data.State;
         state.StreamAttempts = 1;
         await Save();
-        await _bus.Send(new TerminateUserStreamsCommand
-        {
-            SagaId = state.SagaId,
-            UserId = state.UserId,
-            Attempt = state.StreamAttempts
-        });
+        await SendStreamCommand(TimeSpan.Zero);
     }
 
     private bool IsStaleAttempt(int received, int current, string messageName)
