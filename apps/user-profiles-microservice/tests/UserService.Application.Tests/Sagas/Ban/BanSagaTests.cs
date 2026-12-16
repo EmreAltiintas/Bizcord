@@ -36,6 +36,15 @@ public class BanSagaTests
         public IEnumerable<(TimeSpan Delay, T Message)> Deferred<T>() =>
             Bus.Events.OfType<MessageDeferred<T>>().Select(e => (e.Delay, e.CommandMessage));
 
+        public IEnumerable<(TimeSpan Delay, T Message)> DeferredToSelf<T>() =>
+            Bus.Events.OfType<MessageDeferredToSelf<T>>().Select(e => (e.Delay, e.CommandMessage));
+
+        public Task StepTimedOut(Guid sagaId, BanSagaStep step, int attempt)
+        {
+            Saga.Deliver(new StepTimeout { SagaId = sagaId, Step = step, Attempt = attempt });
+            return Task.CompletedTask;
+        }
+
         public async Task<Guid> StartBan(string reason = "spam", Guid? userId = null)
         {
             var command = new BanUserCommand { UserId = userId ?? ProfileId, ModeratorId = Guid.NewGuid(), Reason = reason };
@@ -220,5 +229,127 @@ public class BanSagaTests
         await f.ChannelsRemoved(sagaId);
 
         Assert.Single(f.Sent<TerminateUserStreamsCommand>());
+    }
+
+    [Fact]
+    public async Task Every_step_command_schedules_a_timeout_and_a_retry_starts_it_after_the_backoff()
+    {
+        var f = new Fixture();
+        var sagaId = await f.StartBan();
+
+        await f.ChannelRemovalFailed(sagaId, attempt: 1);
+        await f.ChannelsRemoved(sagaId);
+
+        var timeouts = f.DeferredToSelf<StepTimeout>().ToList();
+        Assert.Equal(
+            new[] { (BanSagaStep.Channels, 1), (BanSagaStep.Channels, 2), (BanSagaStep.Streams, 1) },
+            timeouts.Select(t => (t.Message.Step, t.Message.Attempt)));
+        Assert.All(timeouts, t => Assert.Equal(sagaId, t.Message.SagaId));
+        Assert.Equal(timeouts[0].Delay + TimeSpan.FromSeconds(1), timeouts[1].Delay);
+        Assert.Equal(timeouts[0].Delay, timeouts[2].Delay);
+    }
+
+    [Fact]
+    public async Task Channel_timeout_without_an_answer_is_retried_with_attempt_2()
+    {
+        var f = new Fixture();
+        var sagaId = await f.StartBan();
+
+        await f.StepTimedOut(sagaId, BanSagaStep.Channels, attempt: 1);
+
+        var retry = Assert.Single(f.Deferred<RemoveUserFromChannelsCommand>());
+        Assert.Equal(TimeSpan.FromSeconds(1), retry.Delay);
+        Assert.Equal(2, retry.Message.Attempt);
+        Assert.Equal(2, (await f.States.GetById(sagaId))!.ChannelAttempts);
+    }
+
+    [Fact]
+    public async Task Channel_timeout_after_the_third_attempt_gives_up_and_moves_on_to_streams()
+    {
+        var f = new Fixture();
+        var sagaId = await f.StartBan();
+
+        await f.StepTimedOut(sagaId, BanSagaStep.Channels, 1);
+        await f.StepTimedOut(sagaId, BanSagaStep.Channels, 2);
+        await f.StepTimedOut(sagaId, BanSagaStep.Channels, 3);
+
+        Assert.Equal(2, f.Deferred<RemoveUserFromChannelsCommand>().Count());
+        Assert.Single(f.Sent<TerminateUserStreamsCommand>());
+        var state = (await f.States.GetById(sagaId))!;
+        Assert.True(state.ChannelsGaveUp);
+        Assert.True(state.NeedsOperator);
+    }
+
+    [Fact]
+    public async Task Timeout_for_a_step_that_is_already_decided_is_ignored()
+    {
+        var f = new Fixture();
+        var sagaId = await f.StartBan();
+        await f.ChannelsRemoved(sagaId);
+
+        await f.StepTimedOut(sagaId, BanSagaStep.Channels, 1);
+
+        Assert.Empty(f.Deferred<RemoveUserFromChannelsCommand>());
+        Assert.Single(f.Sent<TerminateUserStreamsCommand>());
+        var state = (await f.States.GetById(sagaId))!;
+        Assert.Equal(1, state.ChannelAttempts);
+        Assert.False(state.NeedsOperator);
+    }
+
+    [Fact]
+    public async Task Late_answer_for_an_attempt_that_timed_out_is_ignored()
+    {
+        var f = new Fixture();
+        var sagaId = await f.StartBan();
+        await f.StepTimedOut(sagaId, BanSagaStep.Channels, 1);
+
+        await f.ChannelRemovalFailed(sagaId, 1);
+        await f.StepTimedOut(sagaId, BanSagaStep.Channels, 1);
+
+        Assert.Single(f.Deferred<RemoveUserFromChannelsCommand>());
+        Assert.Equal(2, (await f.States.GetById(sagaId))!.ChannelAttempts);
+    }
+
+    [Fact]
+    public async Task Stream_timeout_without_an_answer_is_retried_with_attempt_2()
+    {
+        var f = new Fixture();
+        var sagaId = await f.StartBan();
+        await f.ChannelsRemoved(sagaId);
+
+        await f.StepTimedOut(sagaId, BanSagaStep.Streams, 1);
+
+        var retry = Assert.Single(f.Deferred<TerminateUserStreamsCommand>());
+        Assert.Equal(TimeSpan.FromSeconds(1), retry.Delay);
+        Assert.Equal(2, retry.Message.Attempt);
+    }
+
+    [Fact]
+    public async Task After_both_steps_time_out_the_saga_is_done_and_unban_works()
+    {
+        var f = new Fixture();
+        var sagaId = await f.StartBan();
+
+        for (var attempt = 1; attempt <= BanSaga.MaxStepAttempts; attempt++)
+        {
+            await f.StepTimedOut(sagaId, BanSagaStep.Channels, attempt);
+        }
+
+        for (var attempt = 1; attempt <= BanSaga.MaxStepAttempts; attempt++)
+        {
+            await f.StepTimedOut(sagaId, BanSagaStep.Streams, attempt);
+        }
+
+        var state = (await f.States.GetById(sagaId))!;
+        Assert.False(state.IsInProgress);
+        Assert.True(state.StreamsGaveUp);
+        Assert.True(state.NeedsOperator);
+        Assert.Empty(f.Saga.Data);
+
+        var unban = new UnbanUserHandler(f.Profiles, f.States, f.Bus, NullLogger<UnbanUserHandler>.Instance);
+        await unban.Handle(new UnbanUserCommand { UserId = f.ProfileId, ModeratorId = Guid.NewGuid() });
+
+        Assert.False(f.Profiles.GetById(f.Profile.Id)!.IsBanned);
+        Assert.Single(f.Sent<RestoreChannelMembershipCommand>(), c => c.SagaId == sagaId);
     }
 }
