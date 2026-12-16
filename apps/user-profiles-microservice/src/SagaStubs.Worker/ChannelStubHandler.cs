@@ -25,6 +25,12 @@ public sealed class ChannelStubHandler :
 
     public async Task Handle(RemoveUserFromChannelsCommand command)
     {
+        if (_failures.ShouldDropReply(command.SagaId, "remove"))
+        {
+            _logger.LogWarning("Simulated lost reply for removing user {UserId} from channels (saga {SagaId}, attempt {Attempt})", command.UserId, command.SagaId, command.Attempt);
+            return;
+        }
+
         if (_failures.ShouldFail(command.SagaId, "remove"))
         {
             _logger.LogWarning("Simulated failure removing user {UserId} from channels (saga {SagaId}, attempt {Attempt})", command.UserId, command.SagaId, command.Attempt);
