@@ -23,6 +23,12 @@ public sealed class StreamingStubHandler : IHandleMessages<TerminateUserStreamsC
 
     public async Task Handle(TerminateUserStreamsCommand command)
     {
+        if (_failures.ShouldDropReply(command.SagaId, "terminate"))
+        {
+            _logger.LogWarning("Simulated lost reply for ending streams for user {UserId} (saga {SagaId}, attempt {Attempt})", command.UserId, command.SagaId, command.Attempt);
+            return;
+        }
+
         if (_failures.ShouldFail(command.SagaId, "terminate"))
         {
             _logger.LogWarning("Simulated failure ending streams for user {UserId} (saga {SagaId}, attempt {Attempt})", command.UserId, command.SagaId, command.Attempt);

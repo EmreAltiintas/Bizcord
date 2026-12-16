@@ -11,7 +11,7 @@ var stub = builder.Configuration.GetSection(StubOptions.SectionName).Get<StubOpt
 builder.Services.Configure<ResilienceOptions>(
     builder.Configuration.GetSection(ResilienceOptions.SectionName));
 
-builder.Services.AddSingleton(new FailureTracker(stub.FailFirstAttempts));
+builder.Services.AddSingleton(new FailureTracker(stub.FailFirstAttempts, stub.DropReplyFirstAttempts));
 
 var connectionString = builder.Configuration.GetConnectionString("RabbitMq") ?? "host=localhost";
 
