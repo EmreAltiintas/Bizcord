@@ -16,7 +16,7 @@ Det er en saga, fordi de tre services er separate processer, som kun taler samme
 
 ## 2. Diagrammer
 
-"Orkestrator" er Rebus-sagaen `BanSaga` i User Service. Kommandoer til Channel og Streaming sendes med `Send` til køerne `channel-stub` og `streaming-stub`. Stubbene svarer med `Reply`. Hændelser som `UserBannedEvent` udsendes med `Publish`. Retry med backoff sker med `Defer` (Rebus deferred messages).
+"Orkestrator" er Rebus-sagaen `BanSaga` i User Service. Kommandoer til Channel og Streaming sendes med `Send` til køerne `channel-stub` og `streaming-stub`. Stubbene svarer med `Reply`. Hændelser som `UserBannedEvent` udsendes med `Publish`. Retry med backoff sker med `Defer` (Rebus deferred messages). Timeout pr. trin sker med `DeferLocal`, som sender en `StepTimeout` tilbage til sagaen selv.
 
 **Happy path**
 
@@ -57,7 +57,12 @@ sequenceDiagram
 
     loop op til 3 forsøg, med ventetid mellem
         O->>C: RemoveUserFromChannelsCommand
-        C-->>O: ChannelRemovalFailedEvent
+        Note over O: DeferLocal StepTimeout
+        alt fejlsvar
+            C-->>O: ChannelRemovalFailedEvent
+        else intet svar i tide
+            O-->>O: StepTimeout
+        end
     end
     Note over O: Giver op: NeedsOperator = true
     Note over O: Banen står, og sagaen går videre til trin 3
@@ -93,7 +98,7 @@ sequenceDiagram
 | Unban (User Service) | `UnbanUserCommand` | `UserUnbannedEvent` | Ingen | Ny ban | Ja |
 | Gendan medlemskab (Channel) | `RestoreChannelMembershipCommand` | `ChannelMembershipRestoredEvent` | `ChannelMembershipRestoreFailedEvent` | Ingen | Ja |
 
-Alle beskeder ligger i `UserService.Messages.Bans` og har `SagaId` og `UserId`. Fejl-events har også `Reason`. Kommandoerne til Channel og Streaming har også `Attempt` (forsøg nr.), som fejl-eventet sender tilbage. `BanUserCommand` og `UnbanUserCommand` har `ModeratorId`.
+Alle beskeder ligger i `UserService.Messages.Bans` og har `SagaId` og `UserId`. Fejl-events har også `Reason`. Kommandoerne til Channel og Streaming har også `Attempt` (forsøg nr.), som fejl-eventet sender tilbage. `BanUserCommand` og `UnbanUserCommand` har `ModeratorId`. `StepTimeout` er en intern besked fra sagaen til sig selv med `SagaId`, `Step` og `Attempt`.
 
 ## 4. Saga-state
 
@@ -102,7 +107,7 @@ Alle beskeder ligger i `UserService.Messages.Bans` og har `SagaId` og `UserId`. 
 Beskeder kan komme flere gange (at-least-once). Derfor gælder:
 
 - En besked for et trin, der allerede er registreret i state, ignoreres.
-- Et fejl-event med et forkert `Attempt` ignoreres, så en dublet ikke bruger et forsøg.
+- Et fejl-event eller en timeout med et forkert `Attempt` ignoreres, så en dublet eller et sent svar ikke bruger et forsøg.
 - `Ban` og `Unban` på brugeren kan køres flere gange uden ekstra effekt.
 
 ## 5. Fejl og "hard question"
@@ -111,7 +116,7 @@ Banen rulles ikke tilbage, hvis trin 2 eller 3 fejler, fordi den er en sikkerhed
 
 **Hvis banen lykkes, men opkaldet ikke kan afsluttes:** Brugeren er bandlyst. Sagaen afsluttes med `NeedsOperator`, ikke som fejlet, for banen lykkedes. Opkaldet kan køre, til en operatør afslutter det. Tilstanden kan ses med `GET api/user-profiles/sagas/{sagaId}`.
 
-**Hvis et svar aldrig kommer:** Sagaen hænger på trinnet, fordi udeblevne svar ikke tælles som fejl. Man kunne lave en watchdog, der behandler et trin uden svar efter fx 30 sekunder som en fejl. Den er kun beskrevet og ikke lavet. Det samme gælder en liste over sagaer, der kræver en operatør.
+**Hvis et svar aldrig kommer:** Hver gang sagaen sender en kommando til Channel eller Streaming, planlægger den en `StepTimeout` til sig selv med samme `Attempt`. Standard er 5 sekunder (`BanSaga:StepTimeout`). Ved et nyt forsøg er ventetiden backoff plus timeout, så uret først starter, når kommandoen sendes. Er trinnet ikke afgjort, når timeouten kommer, tælles forsøget som fejlet og går gennem samme retry og giv-op som et fejl-event. Timeouten ignoreres, hvis sagaen er slut, trinnet er afgjort, eller `Attempt` er gammel. Worst case pr. trin er 3 gange timeout plus 3 sekunders backoff (18 sekunder med standarden). Derefter giver trinnet op, så sagaen altid slutter, og unban ikke blokeres for evigt. Der er stadig ingen liste over sagaer, der kræver en operatør.
 
 ## 6. Valg: orkestrering
 
@@ -154,8 +159,7 @@ CHANNEL_FAIL_FIRST_ATTEMPTS=2 STREAMING_FAIL_FIRST_ATTEMPTS=0 docker compose up 
 
 - State ligger i hukommelsen. Den forsvinder ved genstart og virker kun med én instans.
 - Der er ingen outbox. Går servicen ned mellem at gemme state og sende en besked, kan de to være uens (samme hul som FP-02 i `FAILURE_POINTS.md`).
-- Ventetiden før et nyt forsøg er et `Task.Delay` i handleren.
-- Der er ingen timeout, hvis et svar udebliver (se afsnit 5).
+- Ventetid før et nyt forsøg og timeouts er udskudte beskeder i hukommelsen. De går tabt ved genstart.
 - JWT'er har ingen state. Et token, der er udstedt før banen, virker til det udløber, så sessions kan ikke afbrydes herfra. Andre services skal selv tjekke, om brugeren er bandlyst.
 - `IsBanned` tjekkes ikke af nogen endpoint endnu.
 - Der postes ingen systembesked i kanalerne. Det er Channel-servicens opgave.

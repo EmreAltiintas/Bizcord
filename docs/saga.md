@@ -26,7 +26,8 @@ A moderator bans a user. Three services take part. They are separate processes w
 | Unban is rejected while the ban saga runs | Avoids a race | Allowing it |
 | Rebus `Saga<BanSagaData>` on RabbitMQ | Required by the task. Gives correlation, saga data and deferred messages | The earlier hand written orchestrator on EasyNetQ (removed) |
 | Commands use `Send` (routed to a queue), answers use `Reply`, events use `Publish` | Normal Rebus use. Services only share the `UserService.Messages` project | Publishing everything |
-| Failure replies carry `Attempt` | A late failure for an old attempt is ignored | Counting failures |
+| A step with no reply times out and counts as a failed attempt | Without it the saga stays in progress and unban returns 409 forever | Waiting forever, a separate watchdog |
+| Failure replies and timeouts carry `Attempt` | A late failure or timeout for an old attempt is ignored | Counting failures |
 | `InMemorySagaStateRepository` is a read model written by the saga | It serves `GET /sagas/{id}` and the unban check. Rebus cannot query saga data | Querying Rebus saga data |
 
 ### Happy path
@@ -67,7 +68,12 @@ sequenceDiagram
     participant C as Channel
     loop up to 3 attempts
         U->>C: RemoveUserFromChannelsCommand (attempt n)
-        C-->>U: ChannelRemovalFailedEvent (attempt n)
+        Note over U: DeferLocal StepTimeout (attempt n)
+        alt failure reply
+            C-->>U: ChannelRemovalFailedEvent (attempt n)
+        else no reply in time
+            U-->>U: StepTimeout (attempt n)
+        end
         Note over U: Defer next attempt by 1 s, then 2 s
     end
     Note over U: Give up. NeedsOperator = true. Go on to step 3
@@ -111,10 +117,16 @@ Paths are under `apps/user-profiles-microservice`.
 | Queues | `src/UserService.Messages/Bans/SagaQueues.cs`: `user-service`, `channel-stub`, `streaming-stub` |
 | Tests | `BanSagaTests.cs`, `UnbanAndRestoreTests.cs` (Rebus `SagaFixture` and `FakeBus`) |
 
+Step timeout:
+
+- Every step command (first attempt, start of step 3 and each retry) defers a `StepTimeout` to the saga itself with `DeferLocal`. It carries the step and the attempt number.
+- The default is 5 s, set in `BanSaga:StepTimeout` (`BanSagaOptions`). For a retry the delay is the backoff plus the timeout, so the timer starts when the command is sent.
+- When the timeout arrives it is ignored if the saga is finished, the step is decided or the attempt is old. Otherwise it goes through the same retry and give-up code as a failure reply.
+- Worst case for one step is 3 times the timeout plus 3 s backoff (18 s with the default). After that the step gives up, so the saga always ends and unban is no longer blocked.
+
 Limits:
 
-- Saga data and deferred retries are in memory. A restart of `user-service` loses running sagas and pending retries.
-- A reply that never comes leaves the saga waiting. There is no watchdog.
+- Saga data, deferred retries and timeouts are in memory. A restart of `user-service` loses running sagas, pending retries and pending timeouts.
 - The stubs do no real work.
 - The `MessagePosted` flow still uses EasyNetQ. Only the saga uses Rebus.
 
